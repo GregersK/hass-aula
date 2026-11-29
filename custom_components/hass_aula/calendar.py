@@ -11,7 +11,7 @@ from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
 
-from .const import ACTIVITY_TYPES, DOMAIN
+from .const import ACTIVITY_TYPES, DOMAIN, LOGGER
 from .const import PARALLEL_UPDATES as PARALLEL_UPDATES  # noqa: PLC0414
 from .coordinator import (
     AulaCalendarCoordinator,
@@ -21,7 +21,7 @@ from .coordinator import (
 from .entity import AulaEntity
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from aula import Child
     from aula.models.presence_template import DayTemplate
@@ -134,6 +134,17 @@ def _names(names: list[str], fallback: str | None) -> list[str]:
     return [fallback] if fallback else []
 
 
+def _showable(events: Iterable[AulaCalendarEvent]) -> list[AulaCalendarEvent]:
+    """Drop events that end before they start, which Home Assistant refuses."""
+    showable = []
+    for event in events:
+        if event.end_datetime < event.start_datetime:
+            LOGGER.debug("Skipping Aula event %s: it ends before it starts", event.id)
+        else:
+            showable.append(event)
+    return showable
+
+
 def _convert_event(event: AulaCalendarEvent) -> CalendarEvent:
     """Convert an Aula calendar event to a HA calendar event."""
     description_parts: list[str] = []
@@ -182,7 +193,7 @@ class AulaCalendarEntity(AulaEntity[AulaCalendarCoordinator], CalendarEntity):
         if not events:
             return None
         now = dt_util.now()
-        upcoming = [e for e in events if e.end_datetime > now]
+        upcoming = [e for e in _showable(events) if e.end_datetime > now]
         if not upcoming:
             return None
         upcoming.sort(key=lambda e: e.start_datetime)
@@ -202,7 +213,10 @@ class AulaCalendarEntity(AulaEntity[AulaCalendarCoordinator], CalendarEntity):
         except HttpRequestError:
             return []
 
-        return [_convert_event(event) for event in calendars.get(self._child.id, [])]
+        return [
+            _convert_event(event)
+            for event in _showable(calendars.get(self._child.id, []))
+        ]
 
 
 class AulaPresencePlanCalendar(AulaEntity[AulaPresenceCoordinator], CalendarEntity):

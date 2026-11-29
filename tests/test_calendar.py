@@ -235,6 +235,87 @@ async def test_calendar_get_events_api_error(
     assert response == {"calendar.test_child_school_calendar": {"events": []}}
 
 
+async def test_calendar_get_events_skips_an_event_that_ends_before_it_starts(
+    hass: HomeAssistant,
+    mock_aula_client: AsyncMock,
+) -> None:
+    """One reversed event from Aula does not take the rest of the range with it."""
+    entry = make_config_entry()
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    reversed_event = mock_calendar_event(
+        event_id=1,
+        title="Reversed",
+        start=datetime(2024, 1, 16, 12, 0, tzinfo=UTC),
+        end=datetime(2024, 1, 16, 11, 45, tzinfo=UTC),
+    )
+    zero_length = mock_calendar_event(
+        event_id=2,
+        title="Zero length",
+        start=datetime(2024, 1, 16, 13, 0, tzinfo=UTC),
+        end=datetime(2024, 1, 16, 13, 0, tzinfo=UTC),
+    )
+    good = mock_calendar_event(
+        event_id=3,
+        title="Good",
+        start=datetime(2024, 1, 17, 9, 0, tzinfo=UTC),
+        end=datetime(2024, 1, 17, 10, 0, tzinfo=UTC),
+    )
+    mock_aula_client.get_calendar_events_by_child = AsyncMock(
+        return_value={1: [reversed_event, zero_length, good]}
+    )
+    start = datetime(2024, 1, 15, tzinfo=UTC)
+    response = await hass.services.async_call(
+        "calendar",
+        "get_events",
+        {
+            "entity_id": "calendar.test_child_school_calendar",
+            "start_date_time": start,
+            "end_date_time": start + timedelta(days=7),
+        },
+        blocking=True,
+        return_response=True,
+    )
+
+    events = response["calendar.test_child_school_calendar"]["events"]
+    assert [e["summary"] for e in events] == ["Zero length", "Good"]
+
+
+async def test_calendar_state_skips_a_next_event_that_ends_before_it_starts(
+    hass: HomeAssistant,
+    mock_aula_client: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The state shows the next valid event when the next one is reversed."""
+    freezer.move_to("2024-01-15T08:00:00+00:00")
+    reversed_event = mock_calendar_event(
+        event_id=1,
+        title="Reversed",
+        start=datetime(2024, 1, 15, 9, 0, tzinfo=UTC),
+        end=datetime(2024, 1, 15, 8, 45, tzinfo=UTC),
+    )
+    good = mock_calendar_event(
+        event_id=2,
+        title="Good",
+        start=datetime(2024, 1, 15, 10, 0, tzinfo=UTC),
+        end=datetime(2024, 1, 15, 11, 0, tzinfo=UTC),
+    )
+    mock_aula_client.get_calendar_events_by_child = AsyncMock(
+        return_value={1: [reversed_event, good]}
+    )
+
+    entry = make_config_entry()
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("calendar.test_child_school_calendar")
+    assert state is not None
+    assert (state.state, state.attributes["message"]) == ("off", "Good")
+
+
 def test_convert_event_names_every_teacher() -> None:
     """A co-taught lesson names all its adults, not just the first."""
     event = mock_calendar_event(
