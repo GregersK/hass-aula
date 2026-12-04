@@ -61,12 +61,13 @@ def _make_refreshed_tokens() -> dict:
 @contextmanager
 def _patched_refresh(
     new_tokens: dict, new_client: AsyncMock
-) -> Iterator[tuple[MagicMock, MagicMock]]:
-    """Patch the OIDC refresh and client creation; yield the auth and create mocks."""
+) -> Iterator[tuple[AsyncMock, MagicMock]]:
+    """Patch the token refresh and client creation; yield both mocks."""
     with (
         patch(
-            "custom_components.hass_aula.token_manager.MitIDAuthClient"
-        ) as mock_auth_cls,
+            "custom_components.hass_aula.token_manager.refresh_tokens",
+            return_value=new_tokens,
+        ) as mock_refresh,
         patch("custom_components.hass_aula.token_manager.ssl.create_default_context"),
         patch(
             "custom_components.hass_aula.token_manager.httpx.AsyncClient",
@@ -78,10 +79,7 @@ def _patched_refresh(
         ) as mock_create,
         patch("custom_components.hass_aula.token_manager.HttpxHttpClient"),
     ):
-        mock_auth = MagicMock()
-        mock_auth.refresh_access_token = AsyncMock(return_value=new_tokens)
-        mock_auth_cls.return_value = mock_auth
-        yield mock_auth, mock_create
+        yield mock_refresh, mock_create
 
 
 def _runtime_entry(hass: HomeAssistant, client: AsyncMock) -> MagicMock:
@@ -104,8 +102,9 @@ async def test_async_refresh_token_success(hass: HomeAssistant) -> None:
 
     with (
         patch(
-            "custom_components.hass_aula.token_manager.MitIDAuthClient"
-        ) as mock_auth_cls,
+            "custom_components.hass_aula.token_manager.refresh_tokens",
+            return_value=new_tokens,
+        ) as mock_refresh,
         patch("custom_components.hass_aula.token_manager.ssl.create_default_context"),
         patch(
             "custom_components.hass_aula.token_manager.httpx.AsyncClient"
@@ -119,15 +118,11 @@ async def test_async_refresh_token_success(hass: HomeAssistant) -> None:
         mock_httpx_inst = AsyncMock()
         mock_httpx.return_value = mock_httpx_inst
 
-        mock_auth = MagicMock()
-        mock_auth.refresh_access_token = AsyncMock(return_value=new_tokens)
-        mock_auth_cls.return_value = mock_auth
-
         client, token_data = await tm.async_refresh_token()
 
         assert client is mock_client
         assert token_data["tokens"] is new_tokens
-        mock_auth.refresh_access_token.assert_called_once_with("mock_refresh_token")
+        mock_refresh.assert_awaited_once_with("mock_refresh_token", mock_httpx_inst)
         mock_create.assert_called_once()
         hass.config_entries.async_update_entry.assert_called_once()
         mock_httpx_inst.aclose.assert_called_once()
@@ -180,8 +175,9 @@ async def test_async_refresh_token_error(
 
     with (
         patch(
-            "custom_components.hass_aula.token_manager.MitIDAuthClient"
-        ) as mock_auth_cls,
+            "custom_components.hass_aula.token_manager.refresh_tokens",
+            side_effect=refresh_error,
+        ),
         patch("custom_components.hass_aula.token_manager.ssl.create_default_context"),
         patch(
             "custom_components.hass_aula.token_manager.httpx.AsyncClient"
@@ -189,10 +185,6 @@ async def test_async_refresh_token_error(
     ):
         mock_httpx_inst = AsyncMock()
         mock_httpx.return_value = mock_httpx_inst
-
-        mock_auth = MagicMock()
-        mock_auth.refresh_access_token = AsyncMock(side_effect=refresh_error)
-        mock_auth_cls.return_value = mock_auth
 
         with pytest.raises(raised, match=match):
             await tm.async_refresh_token()
@@ -319,8 +311,9 @@ async def test_concurrent_refresh_only_one_call(hass: HomeAssistant) -> None:
 
     with (
         patch(
-            "custom_components.hass_aula.token_manager.MitIDAuthClient"
-        ) as mock_auth_cls,
+            "custom_components.hass_aula.token_manager.refresh_tokens",
+            return_value=new_tokens,
+        ),
         patch("custom_components.hass_aula.token_manager.ssl.create_default_context"),
         patch(
             "custom_components.hass_aula.token_manager.httpx.AsyncClient"
@@ -333,9 +326,6 @@ async def test_concurrent_refresh_only_one_call(hass: HomeAssistant) -> None:
         patch.object(tm, "_async_do_refresh", side_effect=counting_refresh),
     ):
         mock_httpx.return_value = AsyncMock()
-        mock_auth = MagicMock()
-        mock_auth.refresh_access_token = AsyncMock(return_value=new_tokens)
-        mock_auth_cls.return_value = mock_auth
 
         results = await asyncio.gather(
             tm.async_refresh_and_rebuild_client(old_client),
@@ -374,14 +364,14 @@ async def test_rebuild_after_rejection_once_for_concurrent_callers(
     entry = _runtime_entry(hass, old_client)
     tm = AulaTokenManager(hass, entry)
 
-    with _patched_refresh(_make_refreshed_tokens(), AsyncMock()) as (auth, _create):
+    with _patched_refresh(_make_refreshed_tokens(), AsyncMock()) as (refresh, _create):
         results = await asyncio.gather(
             tm.async_rebuild_after_rejection(old_client),
             tm.async_rebuild_after_rejection(old_client),
         )
 
     assert results == [True, True]
-    auth.refresh_access_token.assert_awaited_once()
+    refresh.assert_awaited_once()
 
 
 async def test_rebuild_after_rejection_waits_out_the_cooldown(
@@ -401,10 +391,10 @@ async def test_rebuild_after_rejection_waits_out_the_cooldown(
     ):
         assert await tm.async_rebuild_after_rejection(old_client) is True
 
-    with _patched_refresh(_make_refreshed_tokens(), newest_client) as (auth, _c):
+    with _patched_refresh(_make_refreshed_tokens(), newest_client) as (refresh, _c):
         with patch(monotonic, return_value=1000.0 + REJECTION_REBUILD_COOLDOWN - 1):
             assert await tm.async_rebuild_after_rejection(new_client) is False
-        auth.refresh_access_token.assert_not_awaited()
+        refresh.assert_not_awaited()
         assert entry.runtime_data.client is new_client
 
         with patch(monotonic, return_value=1000.0 + REJECTION_REBUILD_COOLDOWN):
