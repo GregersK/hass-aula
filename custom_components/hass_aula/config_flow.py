@@ -13,9 +13,8 @@ try:
     import probatio as vol
 except ImportError:  # Home Assistant before 2026.9
     import voluptuous as vol  # type: ignore[no-redef]
-from aula import WidgetConfiguration, authenticate, create_client
+from aula import WidgetConfiguration, authenticate, create_client, refresh_tokens
 from aula.auth.exceptions import PasswordInvalidError, TokenInvalidError
-from aula.auth.mitid_client import MitIDAuthClient
 from aula.http_httpx import HttpxHttpClient
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -649,8 +648,7 @@ class AulaFlowHandler(ConfigFlow, domain=DOMAIN):
             verify=ssl_context, follow_redirects=False, timeout=30
         )
         try:
-            auth_client = MitIDAuthClient(mitid_username="", httpx_client=httpx_client)
-            new_tokens = await auth_client.refresh_access_token(refresh_token)
+            new_tokens = await refresh_tokens(refresh_token, httpx_client)
         finally:
             await httpx_client.aclose()
 

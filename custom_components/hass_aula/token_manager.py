@@ -14,9 +14,9 @@ from aula import (
     AulaConnectionError,
     TokenStorage,
     create_client,
+    refresh_tokens,
 )
 from aula.auth.exceptions import MitIDAuthError, NetworkError
-from aula.auth.mitid_client import MitIDAuthClient
 from aula.http_httpx import HttpxHttpClient
 
 from .const import CONF_TOKEN_DATA, LOGGER, REJECTION_REBUILD_COOLDOWN
@@ -142,7 +142,7 @@ class AulaTokenManager:
     async def _async_do_refresh(
         self, token_data: dict[str, Any], refresh_token: str
     ) -> dict[str, Any]:
-        """Perform the actual token refresh via MitIDAuthClient."""
+        """Swap the refresh token for new tokens at Aula's token server."""
         ssl_context = await self._hass.async_add_executor_job(
             ssl.create_default_context,
         )
@@ -152,11 +152,7 @@ class AulaTokenManager:
             timeout=30,
         )
         try:
-            auth_client = MitIDAuthClient(
-                mitid_username="",
-                httpx_client=httpx_client,
-            )
-            new_tokens = await auth_client.refresh_access_token(refresh_token)
+            new_tokens = await refresh_tokens(refresh_token, httpx_client)
         except NetworkError as err:
             # Down or unreachable, which says nothing about the refresh token.
             raise AulaConnectionError(str(err)) from err
