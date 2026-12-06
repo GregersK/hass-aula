@@ -9,12 +9,13 @@
 const DOMAIN = "hass_aula";
 const PANEL_PATH = "/aula";
 const CHILD_COLORS = ["#3b82f6", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#14b8a6"];
-const TABS = ["overview", "messages", "calendar", "presence", "gallery"];
+const TABS = ["overview", "messages", "calendar", "presence", "absence", "gallery"];
 const TAB_ICONS = {
   overview: "mdi:view-dashboard-outline",
   messages: "mdi:email-outline",
   calendar: "mdi:calendar-month-outline",
   presence: "mdi:account-clock-outline",
+  absence: "mdi:chart-bar",
   gallery: "mdi:image-multiple-outline",
 };
 const REFRESH_MS = 5 * 60 * 1000;
@@ -47,6 +48,12 @@ const STRINGS = {
     pictures: "billeder", no_albums: "Ingen albums", no_media: "Ingen billeder",
     load_more: "Hent flere", download: "Hent", close: "Luk", open_panel: "Åbn Aula",
     updated: "Opdateret", group: "Gruppe", plan_14: "De næste to uger",
+    absence: "Fravær", this_quarter: "Dette kvartal", school_year: "Skoleåret",
+    quarters: "Kvartaler", absent_days: "Fraværsdage", of_days: "af", registered_days: "registrerede dage",
+    sick_days: "Syg", off_days: "Ferie/fri", not_present_days: "Ikke mødt", no_absence: "Intet fravær registreret",
+    absence_unsupported: "Institutionen bruger ikke komme/gå, så der er ingen registreringer at tælle fravær fra.",
+    absence_note: "Tallene bygger på komme/gå-registreringer (SFO/børnehave), ikke nødvendigvis skolens egen fraværsregistrering, og Aula skelner ikke mellem lovligt og ulovligt fravær. Grænserne kan ændres under integrationens indstillinger.",
+    warning_at: "Advarsel", critical_at: "Kritisk", days_short: "dage",
   },
   en: {
     overview: "Overview", messages: "Messages", calendar: "Calendar",
@@ -75,6 +82,12 @@ const STRINGS = {
     pictures: "pictures", no_albums: "No albums", no_media: "No pictures",
     load_more: "Load more", download: "Download", close: "Close", open_panel: "Open Aula",
     updated: "Updated", group: "Group", plan_14: "The next two weeks",
+    absence: "Absence", this_quarter: "This quarter", school_year: "School year",
+    quarters: "Quarters", absent_days: "Days absent", of_days: "of", registered_days: "registered days",
+    sick_days: "Sick", off_days: "Holiday/off", not_present_days: "Not present", no_absence: "No absence registered",
+    absence_unsupported: "The institution does not use check-in/out, so there are no registrations to count absence from.",
+    absence_note: "Figures come from check-in/out registrations (after-school care/daycare), not necessarily the school's own absence records, and Aula does not tell lawful from unlawful absence. The thresholds can be changed in the integration's options.",
+    warning_at: "Warning", critical_at: "Critical", days_short: "days",
   },
 };
 
@@ -190,6 +203,7 @@ class AulaView extends HTMLElement {
       calStart: null,
       calendar: null,
       presence: null,
+      absence: null,
       edit: null, // { childId, date, form }
       gallery: { albums: null, more: false, index: 0, album: null, media: null, childId: null, onlyMine: false },
       lightbox: null, // { items, index }
@@ -374,6 +388,7 @@ class AulaView extends HTMLElement {
     if (tab === "messages" && !s.threads && this.mode === "panel") this.loadThreads();
     if (tab === "calendar" && !s.calendar) this.loadCalendar(s.calStart || this._monday(this.today()));
     if (tab === "presence" && !s.presence) this.loadPresence();
+    if (tab === "absence" && !s.absence) this.loadAbsence(false);
     if (tab === "gallery" && !s.gallery.albums && !s.gallery.childId) this.loadGallery(0);
     if (tab === "messages" && !s.overview) {
       if (this.mode === "card") this.loadOverview(false);
@@ -392,6 +407,7 @@ class AulaView extends HTMLElement {
       if (this.s.thread) this.loadThread(this.s.thread.id, this.s.thread.subject, false);
     } else if (tab === "calendar") this.loadCalendar(this.s.calStart);
     else if (tab === "presence") this.loadPresence();
+    else if (tab === "absence") this.loadAbsence(force);
     else if (tab === "gallery") {
       if (this.s.gallery.album) this.loadAlbum(this.s.gallery.album);
       else if (this.s.gallery.childId) this.loadChildMedia(this.s.gallery.childId);
@@ -465,6 +481,11 @@ class AulaView extends HTMLElement {
     return this.load("presence", async () => {
       const start = this.today();
       this.s.presence = await this.ws("presence", { start, end: ymdAdd(start, 13) });
+    });
+  }
+  loadAbsence(refresh) {
+    return this.load("absence", async () => {
+      this.s.absence = await this.ws("absence", { refresh });
     });
   }
   loadGallery(index) {
@@ -685,7 +706,7 @@ class AulaView extends HTMLElement {
     const el = ev.target;
     if (el.dataset.action === "entry") {
       this.s.entryId = el.value;
-      Object.assign(this.s, { overview: null, threads: null, thread: null, calendar: null, presence: null, child: "all" });
+      Object.assign(this.s, { overview: null, threads: null, thread: null, calendar: null, presence: null, absence: null, child: "all" });
       this.s.gallery = { albums: null, more: false, index: 0, album: null, media: null, childId: null, onlyMine: false };
       this._openTab(this.s.tab);
     }
@@ -852,6 +873,8 @@ class AulaView extends HTMLElement {
         return this._renderCalendar(compact);
       case "presence":
         return this._renderPresence(compact);
+      case "absence":
+        return this._renderAbsence(compact);
       case "gallery":
         return this._renderGallery(compact);
       default:
@@ -1234,6 +1257,74 @@ class AulaView extends HTMLElement {
     </div>`;
   }
 
+  // -- Absence ----------------------------------------------------------------
+
+  _levelColor(level) {
+    return level === "critical" ? "var(--error-color, #db4437)" : level === "warning" ? "var(--warning-color, #ffa600)" : "var(--success-color, #43a047)";
+  }
+
+  _quarterLabel(key) {
+    const [year, q] = key.split("-Q");
+    return `${q}. ${this.lang === "da" ? "kvt." : "qtr."} ${year}`;
+  }
+
+  _renderAbsence(compact) {
+    const ab = this.s.absence;
+    if (!ab) return this._status("absence", false, true);
+    if (!ab.supported) return `${this._status("absence", false, false)}<div class="state">${esc(this.t("absence_unsupported"))}</div>`;
+    const scaleMax = Math.max(ab.critical * 1.5, 25, ...ab.children.flatMap((c) => c.quarters.map((q) => q.percent)));
+    const pos = (v) => `${Math.min(100, (v / scaleMax) * 100)}%`;
+    const statusLabel = { sick: this.t("sick_days"), reported_absent: this.t("off_days"), not_present: this.t("not_present_days"), not_arrived: this.t("not_present_days") };
+    const statusColor = { sick: "#ef4444", reported_absent: "#8b5cf6", not_present: "#f59e0b", not_arrived: "#f59e0b" };
+    const cards = this.shown(ab.children)
+      .map((c) => {
+        const child = this.childById(c.id) || { id: c.id, name: "", first_name: "" };
+        const q = c.quarter;
+        const y = c.school_year;
+        const big = (period, label) => `<div class="stat">
+            <div class="stat-value" style="color:${this._levelColor(period.level)}">${esc(period.percent.toLocaleString(this.locale, { maximumFractionDigits: 1 }))} %</div>
+            <div class="stat-label">${esc(label)}</div>
+            <div class="muted small">${period.absent} ${esc(this.t("of_days"))} ${period.days} ${esc(this.t("registered_days"))}</div>
+          </div>`;
+        const bars = c.quarters
+          .map(
+            (p) => `<div class="qbar">
+              <div class="qbar-label">${esc(this._quarterLabel(p.key))}</div>
+              <div class="qbar-track">
+                <div class="qbar-fill" style="width:${pos(p.percent)};background:${this._levelColor(p.level)}"></div>
+                <div class="qbar-mark warn" style="left:${pos(ab.warning)}"></div>
+                <div class="qbar-mark crit" style="left:${pos(ab.critical)}"></div>
+              </div>
+              <div class="qbar-value">${esc(p.percent.toLocaleString(this.locale, { maximumFractionDigits: 1 }))} %<span class="muted small"> · ${p.absent}/${p.days}</span></div>
+            </div>`
+          )
+          .join("");
+        const days = [...c.absent_days].reverse();
+        const dayChips = days
+          .slice(0, compact ? 8 : 200)
+          .map(
+            (d) => `<span class="day-chip" style="--c:${statusColor[d.status] || "#94a3b8"}" title="${esc(statusLabel[d.status] || d.status)}">${esc(this.shortDate(d.date))}</span>`
+          )
+          .join("");
+        return `<section class="card child-card" style="--c:${this.childColor(c.id)}">
+          <div class="child-head">${this._avatar(child)}<div class="grow"><div class="name">${esc(child.name)}</div>
+            <div class="muted small">${esc(child.institution || "")}</div></div></div>
+          <div class="stats">${big(q, this.t("this_quarter"))}${big(y, this.t("school_year"))}</div>
+          <div class="breakdown">
+            <span><span class="dot" style="--c:#ef4444"></span>${esc(this.t("sick_days"))} <b>${y.sick}</b></span>
+            <span><span class="dot" style="--c:#8b5cf6"></span>${esc(this.t("off_days"))} <b>${y.reported_absent}</b></span>
+            <span><span class="dot" style="--c:#f59e0b"></span>${esc(this.t("not_present_days"))} <b>${y.not_present}</b></span>
+          </div>
+          ${compact ? "" : `<h3>${esc(this.t("quarters"))}</h3>${bars}
+          <div class="legend muted small"><span><i class="mark warn"></i>${esc(this.t("warning_at"))} ${ab.warning} %</span><span><i class="mark crit"></i>${esc(this.t("critical_at"))} ${ab.critical} %</span></div>`}
+          <h3>${esc(this.t("absent_days"))}</h3>
+          ${dayChips ? `<div class="day-chips">${dayChips}</div>` : `<p class="muted">${esc(this.t("no_absence"))}</p>`}
+        </section>`;
+      })
+      .join("");
+    return `${this._status("absence", false, false)}<div class="presence-grid">${cards}</div>${compact ? "" : `<p class="muted small note">${esc(this.t("absence_note"))}</p>`}`;
+  }
+
   // -- Gallery ----------------------------------------------------------------
 
   _renderGallery(compact) {
@@ -1497,6 +1588,26 @@ ha-markdown { display:block; overflow-wrap:anywhere; }
 .lb-caption { position:absolute; bottom:12px; left:16px; right:16px; text-align:center; font-size:14px; }
 .lb-caption .tag { background:rgba(255,255,255,.18); margin-top:6px; }
 
+.stats { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:4px 0 12px; }
+.stat { padding:12px; border-radius:10px; background:rgba(127,127,127,.07); }
+.stat-value { font-size:30px; font-weight:600; line-height:1.1; font-variant-numeric:tabular-nums; }
+.stat-label { font-weight:500; margin-top:2px; }
+.breakdown { display:flex; gap:16px; flex-wrap:wrap; font-size:14px; }
+.breakdown > span { display:inline-flex; align-items:center; gap:6px; }
+.qbar { display:grid; grid-template-columns:88px 1fr 92px; gap:10px; align-items:center; padding:5px 0; font-size:14px; }
+.qbar-track { position:relative; height:12px; border-radius:6px; background:rgba(127,127,127,.15); }
+.qbar-fill { position:absolute; left:0; top:0; bottom:0; border-radius:6px; min-width:2px; }
+.qbar-mark { position:absolute; top:-4px; bottom:-4px; width:2px; transform:translateX(-1px); }
+.qbar-mark.warn, .mark.warn { background:var(--warning-color, #ffa600); }
+.qbar-mark.crit, .mark.crit { background:var(--error-color, #db4437); }
+.qbar-value { text-align:right; font-variant-numeric:tabular-nums; }
+.legend { display:flex; gap:16px; margin-top:6px; }
+.legend span { display:inline-flex; align-items:center; gap:6px; }
+.mark { display:inline-block; width:3px; height:12px; }
+.day-chips { display:flex; flex-wrap:wrap; gap:6px; }
+.day-chip { padding:3px 8px; border-radius:6px; font-size:12px; background:color-mix(in srgb, var(--c) 16%, var(--card-bg)); border-left:3px solid var(--c); }
+.note { max-width:900px; padding:0 4px; }
+
 ha-card { overflow:hidden; }
 .card-head { display:flex; align-items:center; justify-content:space-between; padding:12px 16px 0; }
 .card-head .title { display:flex; align-items:center; gap:8px; font-size:18px; font-weight:500; }
@@ -1545,7 +1656,7 @@ class AulaCard extends AulaView {
     if (this._booted) this.render();
   }
   getCardSize() {
-    return this.config.view === "overview" ? 6 : 8;
+    return this.config.view === "overview" || this.config.view === "absence" ? 6 : 8;
   }
   getGridOptions() {
     return { columns: 12, min_columns: 6, rows: "auto" };

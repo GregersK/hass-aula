@@ -191,3 +191,14 @@ MAX_PANEL_THREAD_MESSAGES = 50
 MAX_CALENDAR_RANGE_DAYS = 62
 
 EVENT_MESSAGE = "hass_aula_message"
+
+# Absence (fravær). Thresholds follow the folkeskole rules on unlawful absence
+# per quarter: 10 % brings a warning, 15 % can stop the child benefit.
+ABSENCE_POLL_INTERVAL = 6 * 60 * 60
+CONF_ABSENCE_WARNING = "absence_warning_percent"
+CONF_ABSENCE_CRITICAL = "absence_critical_percent"
+DEFAULT_ABSENCE_WARNING = 10
+DEFAULT_ABSENCE_CRITICAL = 15
+# School years run from 1 August.
+SCHOOL_YEAR_START_MONTH = 8
+EVENT_ABSENCE = "hass_aula_absence_threshold"

@@ -19,6 +19,7 @@ A Home Assistant integration for [Aula](https://www.aula.dk) — the Danish scho
 - **Notifications** — Fires a Home Assistant event for each new Aula notification, enabling automations to push alerts to your phone
 - **Set pick-up times** — The `hass_aula.update_presence` action writes planned drop-off/pick-up times back to Aula for one or more children at once
 - **Aula panel in the sidebar** — overview, messages (read whole threads, mark read, attachments), calendar week view, check-in/out (komme/gå) with editable pick-up plans, and the gallery with albums, pictures of each child and a full-screen viewer
+- **Absence counter** — absence per child this quarter and school year, in percent and days, with warning/critical levels (10 % / 15 % by default) and an event when a level is crossed
 - **Dashboard card** — `custom:aula-card` shows the same views on any dashboard
 - **New-message event** — `hass_aula_message` fires for each new unread message, ready for phone notifications
 - **Multi-child support** — Each child gets their own device with a full set of entities
@@ -227,6 +228,20 @@ preserved rather than being flattened to the top of the week:
 {% endfor %}
 ```
 
+### Absence
+
+Two sensors per child, **Absence this quarter** and **Absence this school year**, give absent days as a percentage of the days with a check-in/out registration (weekdays only, school year from 1 August, quarters as calendar quarters). Attributes break it down into sick, holiday/off and not present, and carry the level: `ok`, `warning` or `critical`.
+
+The thresholds default to the folkeskole rules on unlawful absence per quarter: at 10 % the school must warn, at 15 % the municipality can stop the child benefit (børne- og ungeydelse). Change them under **Settings → Devices & services → Aula → Configure**.
+
+Keep in mind:
+
+- The figures come from check-in/out (komme/gå), which Aula keeps for after-school care and daycare. A school's own lesson absence is usually recorded elsewhere, so the numbers can differ from what the school reports.
+- Aula does not say whether an absence was lawful, so the thresholds apply to all absence, holidays included.
+- Where an institution does not use check-in/out, the sensors are unavailable.
+
+`hass_aula_absence_threshold` fires when a child's quarter crosses a threshold upwards, with `child_id`, `child_name`, `quarter` (e.g. `2026-Q4`), `level`, `percent`, `absent_days` and `registered_days`. It is silent on the first poll.
+
 ### Calendar
 
 | Entity | Description |
@@ -258,6 +273,7 @@ When the integration is loaded, an **Aula** item appears in the sidebar for ever
 | **Messages** | The inbox, all or unread only, with older threads on request. A thread opens in full, oldest message first, with pictures and files. Opening an unread thread marks it read in Aula (can be switched off) |
 | **Calendar** | A week per page with lessons, events, substitutes and each child's planned drop-off/pick-up |
 | **Check-in/out** | Today's check-in/out and the next two weeks' plans. Each day can be edited (times, picked up by / goes home with / self-decider, comment, repeat), which writes to Aula through `hass_aula.update_presence` |
+| **Absence** | Absence this quarter and this school year per child, a bar per quarter against the thresholds, and the days absent (sick, holiday/off, not present) |
 | **Gallery** | Albums, newest first, and *Pictures of …* per child; pictures and videos open full screen |
 
 The language follows your Home Assistant profile (Danish or English). With more than one child, chips at the top narrow every tab to one child.
@@ -270,7 +286,7 @@ The same views can go on a dashboard. The card is registered automatically; pick
 
 ```yaml
 type: custom:aula-card
-view: overview   # overview, messages, calendar, presence or gallery
+view: overview   # overview, messages, calendar, presence, absence or gallery
 child: Emma      # optional: one child, by first name or ID
 title: Skole     # optional
 ```

@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import _PresenceChildData
-    from .data import AulaConfigEntry, MessagePreview
+    from .data import AbsencePeriod, AulaConfigEntry, MessagePreview
 
 type _Handler = Callable[
     [HomeAssistant, websocket_api.ActiveConnection, dict[str, Any]],
@@ -970,6 +970,68 @@ async def ws_child_media(
     )
 
 
+def _period(coordinator: Any, period: AbsencePeriod) -> dict[str, Any]:
+    return {
+        "key": period.key,
+        "start": period.start.isoformat(),
+        "end": period.end.isoformat(),
+        "days": period.days,
+        "absent": period.absent,
+        "sick": period.sick,
+        "reported_absent": period.reported_absent,
+        "not_present": period.not_present,
+        "percent": period.percent,
+        "level": coordinator.level(period.percent),
+    }
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/absence",
+        _ENTRY: str,
+        vol.Optional("refresh", default=False): bool,
+    }
+)
+@websocket_api.async_response
+@_handle_errors
+async def ws_absence(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return each child's absence this school year, per quarter."""
+    entry = async_get_loaded_entry(hass, msg.get("entry_id"))
+    coordinator = entry.runtime_data.absence_coordinator
+    if coordinator is None:
+        connection.send_result(msg["id"], {"supported": False, "children": []})
+        return
+    if msg["refresh"] or coordinator.data is None:
+        await coordinator.async_refresh()
+    data = coordinator.data
+    warning, critical = coordinator.thresholds
+    connection.send_result(
+        msg["id"],
+        {
+            "supported": bool(data and data.supported),
+            "warning": warning,
+            "critical": critical,
+            "children": [
+                {
+                    "id": child_id,
+                    "school_year": _period(coordinator, child.school_year),
+                    "quarter": _period(coordinator, child.quarter),
+                    "quarters": [_period(coordinator, q) for q in child.quarters],
+                    "absent_days": [
+                        {"date": day, "status": status}
+                        for day, status in child.absent_days
+                    ],
+                }
+                for child_id, child in (data.children.items() if data else [])
+            ],
+        },
+    )
+
+
 @callback
 def async_setup_websocket(hass: HomeAssistant) -> None:
     """Register the panel's websocket commands."""
@@ -985,5 +1047,6 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_gallery,
         ws_album,
         ws_child_media,
+        ws_absence,
     ):
         websocket_api.async_register_command(hass, command)

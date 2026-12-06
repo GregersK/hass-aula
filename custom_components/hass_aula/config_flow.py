@@ -20,7 +20,9 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlow,
 )
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 from slugify import slugify
 
@@ -28,6 +30,8 @@ from .const import (
     AUTH_METHOD_APP,
     AUTH_METHOD_TOKEN,
     AUTH_METHODS,
+    CONF_ABSENCE_CRITICAL,
+    CONF_ABSENCE_WARNING,
     CONF_AUTH_METHOD,
     CONF_IDENTITY,
     CONF_MITID_PASSWORD,
@@ -37,6 +41,8 @@ from .const import (
     CONF_WIDGETS,
     CONFIG_ENTRY_MINOR_VERSION,
     CONFIG_ENTRY_VERSION,
+    DEFAULT_ABSENCE_CRITICAL,
+    DEFAULT_ABSENCE_WARNING,
     DOMAIN,
     LOGGER,
     SUPPORTED_WIDGETS,
@@ -85,6 +91,12 @@ class AulaFlowHandler(ConfigFlow, domain=DOMAIN):
 
     VERSION = CONFIG_ENTRY_VERSION
     MINOR_VERSION = CONFIG_ENTRY_MINOR_VERSION
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> AulaOptionsFlow:  # noqa: ARG004
+        """Return the options flow."""
+        return AulaOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the config flow."""
@@ -783,3 +795,48 @@ class AulaFlowHandler(ConfigFlow, domain=DOMAIN):
         # A login paused on the identity choice would otherwise wait forever.
         if self._auth_task and not self._auth_task.done():
             self._auth_task.cancel()
+
+
+def _percent_selector() -> selector.NumberSelector:
+    return selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=1,
+            max=100,
+            step=1,
+            unit_of_measurement="%",
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    )
+
+
+class AulaOptionsFlow(OptionsFlow):
+    """Options: the absence thresholds."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set the warning and critical absence percentages."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if user_input[CONF_ABSENCE_WARNING] >= user_input[CONF_ABSENCE_CRITICAL]:
+                errors["base"] = "absence_thresholds_order"
+            else:
+                return self.async_create_entry(
+                    data={**self.config_entry.options, **user_input}
+                )
+        options = self.config_entry.options
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_ABSENCE_WARNING,
+                    default=options.get(CONF_ABSENCE_WARNING, DEFAULT_ABSENCE_WARNING),
+                ): _percent_selector(),
+                vol.Required(
+                    CONF_ABSENCE_CRITICAL,
+                    default=options.get(
+                        CONF_ABSENCE_CRITICAL, DEFAULT_ABSENCE_CRITICAL
+                    ),
+                ): _percent_selector(),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -39,6 +39,7 @@ from .const import (
     PLATFORMS,
 )
 from .coordinator import (
+    AulaAbsenceCoordinator,
     AulaCalendarCoordinator,
     AulaEasyIQCoordinator,
     AulaHuskelistenCoordinator,
@@ -323,6 +324,7 @@ async def async_setup_entry(
         hass, client, token_manager
     )
     messages_coordinator = AulaMessagesCoordinator(hass, client, token_manager)
+    absence_coordinator = AulaAbsenceCoordinator(hass, client, profile, token_manager)
 
     # Create widget coordinators if any widgets are enabled
     wc = _WidgetCoordinators()
@@ -338,6 +340,8 @@ async def async_setup_entry(
         calendar_coordinator.async_config_entry_first_refresh(),
         notifications_coordinator.async_config_entry_first_refresh(),
         messages_coordinator.async_config_entry_first_refresh(),
+        # Absence is a whole school year of registrations: never block setup on it.
+        absence_coordinator.async_refresh(),
     ]
     first_refreshes.extend(
         coord.async_config_entry_first_refresh()
@@ -362,6 +366,7 @@ async def async_setup_entry(
         calendar_coordinator=calendar_coordinator,
         notifications_coordinator=notifications_coordinator,
         messages_coordinator=messages_coordinator,
+        absence_coordinator=absence_coordinator,
         library_coordinator=wc.library,
         mu_tasks_coordinator=wc.mu_tasks,
         mu_ugeplan_coordinator=wc.mu_ugeplan,
@@ -371,6 +376,7 @@ async def async_setup_entry(
     )
 
     _async_remove_stale_devices(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -381,6 +387,12 @@ async def async_setup_entry(
         LOGGER.warning("Could not add the Aula panel: %s", err)
 
     return True
+
+
+async def _async_options_updated(_hass: HomeAssistant, entry: AulaConfigEntry) -> None:
+    """Re-evaluate absence levels after the thresholds changed."""
+    if (coordinator := entry.runtime_data.absence_coordinator) is not None:
+        coordinator.async_update_listeners()
 
 
 async def async_unload_entry(

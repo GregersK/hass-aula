@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import itertools
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -11,9 +11,11 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
+from homeassistant.const import PERCENTAGE
 
 from .const import PARALLEL_UPDATES as PARALLEL_UPDATES  # noqa: PLC0414
 from .coordinator import (
+    AulaAbsenceCoordinator,
     AulaEasyIQCoordinator,
     AulaHuskelistenCoordinator,
     AulaLibraryCoordinator,
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from .data import (
+        AbsenceChildData,
         AulaConfigEntry,
         EasyIQChildData,
         HuskelistenChildData,
@@ -93,6 +96,12 @@ async def async_setup_entry(
         )
         for child in profile.children
     )
+    if runtime.absence_coordinator is not None:
+        for child in profile.children:
+            entities.extend(
+                AulaAbsenceSensor(runtime.absence_coordinator, child, period)
+                for period in ("quarter", "school_year")
+            )
 
     # Widget sensors — only created if the coordinator exists
     if runtime.library_coordinator:
@@ -741,3 +750,75 @@ class AulaHuskelistenSensor(AulaEntity[AulaHuskelistenCoordinator], SensorEntity
                 )
             )
         }
+
+
+class AulaAbsenceSensor(AulaEntity[AulaAbsenceCoordinator], SensorEntity):
+    """A child's absence, in percent of registered days, this quarter or year."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+    _unrecorded_attributes = frozenset({"absent_days"})
+
+    def __init__(
+        self,
+        coordinator: AulaAbsenceCoordinator,
+        child: Child,
+        period: Literal["quarter", "school_year"],
+    ) -> None:
+        """Initialize the absence sensor."""
+        super().__init__(coordinator, child)
+        self._period = period
+        self._attr_translation_key = f"absence_{period}"
+        self._attr_unique_id = f"{child.id}_absence_{period}"
+
+    @property
+    def _data(self) -> AbsenceChildData | None:
+        data = self.coordinator.data
+        if data is None or not data.supported:
+            return None
+        return data.children.get(self._child.id)
+
+    @property
+    def available(self) -> bool:
+        """Return False where the institution has no comego registrations."""
+        return super().available and self._data is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the absence percentage."""
+        data = self._data
+        if data is None:
+            return None
+        period = data.quarter if self._period == "quarter" else data.school_year
+        return period.percent
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the day counts behind the percentage and the thresholds."""
+        data = self._data
+        if data is None:
+            return {}
+        period = data.quarter if self._period == "quarter" else data.school_year
+        warning, critical = self.coordinator.thresholds
+        attributes: dict[str, Any] = {
+            "level": self.coordinator.level(period.percent),
+            "period": period.key,
+            "start": period.start.isoformat(),
+            "registered_days": period.days,
+            "absent_days_count": period.absent,
+            "sick": period.sick,
+            "holiday_or_off": period.reported_absent,
+            "not_present": period.not_present,
+            "warning_percent": warning,
+            "critical_percent": critical,
+        }
+        if self._period == "school_year":
+            attributes["quarters"] = {
+                q.key: {"percent": q.percent, "absent": q.absent, "days": q.days}
+                for q in data.quarters
+            }
+            attributes["absent_days"] = [
+                {"date": day, "status": status} for day, status in data.absent_days
+            ]
+        return attributes
