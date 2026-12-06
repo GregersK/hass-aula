@@ -20,7 +20,7 @@ from aula.models.institution_profile import InstitutionProfile
 from aula.models.library import LibraryStatus
 from aula.models.meebook_weekplan import MeebookDayPlan, MeebookStudentPlan, MeebookTask
 from aula.models.message import Message
-from aula.models.message_thread import MessageThread
+from aula.models.message_thread import MessageThread, ThreadLatestMessage
 from aula.models.momo_huskeliste import AssignmentReminder, TeamReminder, UserReminders
 from aula.models.mu_task import MUTaskClass
 from aula.models.mu_weekly_letter import (
@@ -285,12 +285,26 @@ def mock_message_thread(
     thread_id: str = "1",
     subject: str = "Skolefest",
     last_updated: str | None = "2026-08-10T07:00:00+00:00",
+    *,
+    is_read: bool | None = None,
+    latest_id: str | None = None,
+    latest_text: str = "",
 ) -> MagicMock:
     """Create a mock MessageThread object."""
     thread = MagicMock(spec=MessageThread)
     thread.thread_id = thread_id
     thread.subject = subject
     thread.last_updated = datetime.fromisoformat(last_updated) if last_updated else None
+    thread.is_read = is_read
+    thread.is_sensitive = False
+    thread.latest_message = (
+        ThreadLatestMessage(id=latest_id, sent_at=thread.last_updated, text=latest_text)
+        if latest_id
+        else None
+    )
+    thread.regarding_children = []
+    thread.recipients = []
+    thread.web_url = f"https://www.aula.dk/portal/#/beskeder/{thread_id}"
     thread._raw = {
         "id": thread_id,
         "subject": subject,

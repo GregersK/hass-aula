@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from logging import Logger, getLogger
 
 from aula import ActivityType
@@ -171,3 +172,22 @@ PLATFORMS: list[Platform] = [
     Platform.CALENDAR,
     Platform.SENSOR,
 ]
+
+# Panel and media proxy
+PANEL_URL_PATH = "aula"
+PANEL_COMPONENT = "aula-panel"
+PANEL_TITLE = "Aula"
+PANEL_ICON = "mdi:school"
+FRONTEND_STATIC_PATH = f"/{DOMAIN}_static"
+# Pictures and attachments are proxied in memory, so keep a sane ceiling.
+MAX_MEDIA_BYTES = 100 * 1024 * 1024
+MEDIA_CACHE_BYTES = 64 * 1024 * 1024
+MEDIA_CACHE_ITEM_BYTES = 2 * 1024 * 1024
+MEDIA_REGISTRY_SIZE = 20000
+MEDIA_URL_EXPIRY = timedelta(hours=12)
+# Posts are read on demand by the panel; a short cache spares Aula repeat reads.
+POSTS_CACHE_SECONDS = 600
+MAX_PANEL_THREAD_MESSAGES = 50
+MAX_CALENDAR_RANGE_DAYS = 62
+
+EVENT_MESSAGE = "hass_aula_message"

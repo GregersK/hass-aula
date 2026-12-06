@@ -28,6 +28,7 @@ from .const import (
     CALENDAR_POLL_INTERVAL,
     DOMAIN,
     EASYIQ_POLL_INTERVAL,
+    EVENT_MESSAGE,
     EVENT_NOTIFICATION,
     HUSKELISTEN_POLL_INTERVAL,
     LIBRARY_POLL_INTERVAL,
@@ -159,7 +160,7 @@ def _tolerate_transient_failures[DataT](
 
 def _get_child_widget_id(child: Child) -> str:
     """Get the widget user ID for a child from its raw data."""
-    # TODO(aula-package): Child does not expose userId as a public field.  # noqa: TD003, FIX002, E501
+    # TODO(aula-package): Child does not expose userId as a public field.  # noqa: TD003, FIX002
     # Add Child.user_id to the aula package, then replace this _raw access.
     raw = child._raw  # noqa: SLF001
     if raw:
@@ -422,6 +423,9 @@ class AulaMessagesCoordinator(
         )
         self.client = client
         self.token_manager = token_manager
+        # Newest message seen per thread; None until the first fetch, which
+        # only learns what is already there.
+        self._known_latest: dict[str, str] | None = None
 
     @_tolerate_transient_failures
     async def _async_update_data(self) -> MessagesData:
@@ -441,13 +445,58 @@ class AulaMessagesCoordinator(
             )
 
         unread_ids = {thread.thread_id for thread in unread_threads}
-        return MessagesData(
-            unread_count=len(unread_threads),
-            messages=[
-                _message_preview(thread, messages, unread_ids)
-                for thread, messages in zip(latest, thread_messages, strict=True)
-            ],
-        )
+        previews = [
+            _message_preview(thread, messages, unread_ids)
+            for thread, messages in zip(latest, thread_messages, strict=True)
+        ]
+        self._fire_new_message_events(threads, unread_ids, previews)
+        return MessagesData(unread_count=len(unread_threads), messages=previews)
+
+    def _fire_new_message_events(
+        self,
+        threads: list[MessageThread],
+        unread_ids: set[str],
+        previews: list[MessagePreview],
+    ) -> None:
+        """Fire an event for each unread thread whose newest message is new."""
+        current: dict[str, str] = {}
+        for thread in threads:
+            marker = (
+                thread.latest_message.id
+                if thread.latest_message and thread.latest_message.id
+                else (thread.last_updated.isoformat() if thread.last_updated else "")
+            )
+            current[thread.thread_id] = marker
+
+        known, self._known_latest = self._known_latest, current
+        if known is None:
+            return
+
+        senders = {p.thread_id: p.sender for p in previews}
+        for thread in threads:
+            thread_id = thread.thread_id
+            unread = (
+                thread.is_read is False
+                if thread.is_read is not None
+                else thread_id in unread_ids
+            )
+            if not unread or known.get(thread_id) == current[thread_id]:
+                continue
+            latest = thread.latest_message
+            self.hass.bus.async_fire(
+                EVENT_MESSAGE,
+                {
+                    "thread_id": thread_id,
+                    "subject": thread.subject,
+                    "sender": senders.get(thread_id),
+                    "preview": (latest.text if latest else "")[:MAX_PREVIEW_CHARS],
+                    "sent_at": latest.sent_at.isoformat()
+                    if latest and latest.sent_at
+                    else None,
+                    "children": [c.display_name for c in thread.regarding_children],
+                    "web_url": thread.web_url,
+                },
+            )
 
 
 class _AulaWidgetCoordinator[T](_TransientFailureTolerance, DataUpdateCoordinator[T]):

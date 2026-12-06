@@ -52,8 +52,12 @@ from .coordinator import (
     _get_child_widget_id,
 )
 from .data import AulaRuntimeData, WidgetContext
+from .helpers import async_loaded_entries
+from .media import async_forget_entry_media, async_setup_media
+from .panel import async_register_panel, async_remove_panel
 from .services import async_setup_services
 from .token_manager import AulaTokenManager
+from .websocket import async_setup_websocket
 
 if TYPE_CHECKING:
     from aula import AulaApiClient, Profile
@@ -207,6 +211,8 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     available when no entry is loaded, and can report that as a user error.
     """
     async_setup_services(hass)
+    async_setup_websocket(hass)
+    async_setup_media(hass)
     return True
 
 
@@ -368,6 +374,12 @@ async def async_setup_entry(
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    try:
+        await async_register_panel(hass)
+    except (OSError, ValueError) as err:
+        # The panel is a convenience; the entities work without it.
+        LOGGER.warning("Could not add the Aula panel: %s", err)
+
     return True
 
 
@@ -379,6 +391,10 @@ async def async_unload_entry(
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok and (runtime_data := getattr(entry, "runtime_data", None)):
         await runtime_data.client.close()
+    if unload_ok:
+        async_forget_entry_media(hass, entry.entry_id)
+        if not [e for e in async_loaded_entries(hass) if e.entry_id != entry.entry_id]:
+            async_remove_panel(hass)
     return unload_ok
 
 

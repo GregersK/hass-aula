@@ -18,6 +18,9 @@ A Home Assistant integration for [Aula](https://www.aula.dk) — the Danish scho
 - **Presence plan** calendar with each child's planned drop-off and pick-up for the coming days, and who picks them up
 - **Notifications** — Fires a Home Assistant event for each new Aula notification, enabling automations to push alerts to your phone
 - **Set pick-up times** — The `hass_aula.update_presence` action writes planned drop-off/pick-up times back to Aula for one or more children at once
+- **Aula panel in the sidebar** — overview, messages (read whole threads, mark read, attachments), calendar week view, check-in/out (komme/gå) with editable pick-up plans, and the gallery with albums, pictures of each child and a full-screen viewer
+- **Dashboard card** — `custom:aula-card` shows the same views on any dashboard
+- **New-message event** — `hass_aula_message` fires for each new unread message, ready for phone notifications
 - **Multi-child support** — Each child gets their own device with a full set of entities
 - **Automatic re-authentication** — Prompts for re-login when your session expires
 
@@ -242,6 +245,35 @@ A booked parent meeting shows at the time slot you booked for that child. In Aul
 - A day with only one planned time is an all-day event.
 - Days without a plan, and vacation days, have no event.
 - The calendar is on while the child is planned to be at the institution.
+
+---
+
+## Panel and card
+
+When the integration is loaded, an **Aula** item appears in the sidebar for every user. It has five tabs:
+
+| Tab | What it shows |
+|-----|---------------|
+| **Overview** | Each child's status (present, gone, sick, sleeping …), check-in/out times, today's plan and who picks up, the next lessons and events, the latest messages, notifications and posts |
+| **Messages** | The inbox, all or unread only, with older threads on request. A thread opens in full, oldest message first, with pictures and files. Opening an unread thread marks it read in Aula (can be switched off) |
+| **Calendar** | A week per page with lessons, events, substitutes and each child's planned drop-off/pick-up |
+| **Check-in/out** | Today's check-in/out and the next two weeks' plans. Each day can be edited (times, picked up by / goes home with / self-decider, comment, repeat), which writes to Aula through `hass_aula.update_presence` |
+| **Gallery** | Albums, newest first, and *Pictures of …* per child; pictures and videos open full screen |
+
+The language follows your Home Assistant profile (Danish or English). With more than one child, chips at the top narrow every tab to one child.
+
+Pictures and attachments are fetched through Home Assistant with your Aula session, from signed links that expire after 12 hours: they never need an Aula login in the browser, and only files the panel was given can be fetched. Files that could run script in the browser (HTML, SVG) are always downloaded, never shown.
+
+### Dashboard card
+
+The same views can go on a dashboard. The card is registered automatically; pick **Aula** in the card picker or add it in YAML:
+
+```yaml
+type: custom:aula-card
+view: overview   # overview, messages, calendar, presence or gallery
+child: Emma      # optional: one child, by first name or ID
+title: Skole     # optional
+```
 
 ---
 
@@ -478,6 +510,36 @@ recorder:
   exclude:
     event_types:
       - hass_aula_notification
+      - hass_aula_message
+```
+
+### `hass_aula_message`
+
+Fired when an unread message thread gets a new message (checked every 30 minutes, or when the panel refreshes). As with notifications, the first fetch after startup is silent.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `thread_id` | `string` | Thread ID, usable with `hass_aula.get_thread_messages` and `hass_aula.mark_thread_read` |
+| `subject` | `string` | Thread subject |
+| `sender` | `string \| null` | Sender of the newest message, when it is among the latest threads |
+| `preview` | `string` | Start of the newest message |
+| `sent_at` | `string \| null` | ISO timestamp of the newest message |
+| `children` | `list[string]` | Children the thread is about |
+| `web_url` | `string \| null` | Link to the thread in Aula |
+
+```yaml
+automation:
+  - alias: "New Aula message"
+    trigger:
+      - platform: event
+        event_type: hass_aula_message
+    action:
+      - service: notify.mobile_app_my_phone
+        data:
+          title: "Aula: {{ trigger.event.data.subject }}"
+          message: "{{ trigger.event.data.preview }}"
+          data:
+            url: /aula
 ```
 
 ---
