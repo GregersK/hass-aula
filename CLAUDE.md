@@ -41,12 +41,20 @@ All extend `DataUpdateCoordinator`. Error handling centralized in `_aula_api_err
 | `AulaPresenceCoordinator` | 5 min |
 | `AulaNotificationsCoordinator` | 5 min |
 | `AulaMessagesCoordinator` | 30 min |
+| `AulaAbsenceCoordinator` | 6 h (school year of comego registrations, month by month; `supported=False` on 400/403/404; never blocks setup) |
 | `AulaCalendarCoordinator` | 60 min |
 | `AulaLibraryCoordinator` | 60 min |
 | `AulaMeebookCoordinator` | 60 min |
 | `AulaMUTasksCoordinator` | 30 min |
 | `AulaEasyIQCoordinator` | 30 min |
 | `AulaHuskelistenCoordinator` | 30 min |
+
+### Panel, websocket API and media proxy
+
+- `websocket.py` — `hass_aula/*` commands behind the panel and card (`info`, `overview`, `posts`, `threads`, `thread`, `mark_read`, `calendar`, `presence`, `gallery`, `album`, `child_media`). Data the coordinators poll is served from them; the rest is read on demand through `helpers.async_call_aula` (one session refresh on auth failure). Errors are sent as `invalid_request` / `aula_error`, never raised.
+- `media.py` — every Aula picture/attachment URL handed to the browser is registered in `MediaRegistry` and replaced by a signed `/api/hass_aula/media/<key>` path. Only registered keys are served; non-inline types (HTML, SVG, …) go out as downloads.
+- `panel.py` — serves `frontend/aula-panel.js` (plain web components, no build step) and registers the `aula` sidebar panel plus `custom:aula-card`, only when `frontend` is loaded. To see it without Home Assistant, a harness with a mocked `hass.callWS` is enough.
+- `AulaMessagesCoordinator` fires `hass_aula_message` for an unread thread whose newest message changed (silent on the first poll).
 
 ### Entities
 

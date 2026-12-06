@@ -15,6 +15,7 @@ from aula import (
     CalendarEvent,
     DailyOverview,
     HttpRequestError,
+    PresenceState,
 )
 from aula.const import WIDGET_BIBLIOTEKET, WIDGET_EASYIQ_WEEKPLAN
 from aula.models import Message, MessageThread, MUTask, MUWeeklyPerson, Notification
@@ -24,10 +25,17 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ABSENCE_POLL_INTERVAL,
     AULA_AUTHORIZATION_DENIED,
     CALENDAR_POLL_INTERVAL,
+    CONF_ABSENCE_CRITICAL,
+    CONF_ABSENCE_WARNING,
+    DEFAULT_ABSENCE_CRITICAL,
+    DEFAULT_ABSENCE_WARNING,
     DOMAIN,
     EASYIQ_POLL_INTERVAL,
+    EVENT_ABSENCE,
+    EVENT_MESSAGE,
     EVENT_NOTIFICATION,
     HUSKELISTEN_POLL_INTERVAL,
     LIBRARY_POLL_INTERVAL,
@@ -41,9 +49,13 @@ from .const import (
     NOTIFICATIONS_POLL_INTERVAL,
     PRESENCE_PLAN_DAYS,
     PRESENCE_POLL_INTERVAL,
+    SCHOOL_YEAR_START_MONTH,
     TRANSIENT_FAILURE_TOLERANCE,
 )
 from .data import (
+    AbsenceChildData,
+    AbsenceData,
+    AbsencePeriod,
     EasyIQChildData,
     HuskelistenChildData,
     LibraryChildData,
@@ -59,6 +71,7 @@ if TYPE_CHECKING:
     from aula import AulaApiClient, Child, Profile
     from aula.models.meebook_weekplan import MeebookTask
     from aula.models.mu_weekly_letter import MUWeeklyLetter
+    from aula.models.presence_registration import PresenceRegistration
     from aula.models.presence_template import DayTemplate, PresenceWeekTemplate
     from homeassistant.core import HomeAssistant
 
@@ -159,7 +172,7 @@ def _tolerate_transient_failures[DataT](
 
 def _get_child_widget_id(child: Child) -> str:
     """Get the widget user ID for a child from its raw data."""
-    # TODO(aula-package): Child does not expose userId as a public field.  # noqa: TD003, FIX002, E501
+    # TODO(aula-package): Child does not expose userId as a public field.  # noqa: TD003, FIX002
     # Add Child.user_id to the aula package, then replace this _raw access.
     raw = child._raw  # noqa: SLF001
     if raw:
@@ -422,6 +435,9 @@ class AulaMessagesCoordinator(
         )
         self.client = client
         self.token_manager = token_manager
+        # Newest message seen per thread; None until the first fetch, which
+        # only learns what is already there.
+        self._known_latest: dict[str, str] | None = None
 
     @_tolerate_transient_failures
     async def _async_update_data(self) -> MessagesData:
@@ -441,13 +457,284 @@ class AulaMessagesCoordinator(
             )
 
         unread_ids = {thread.thread_id for thread in unread_threads}
-        return MessagesData(
-            unread_count=len(unread_threads),
-            messages=[
-                _message_preview(thread, messages, unread_ids)
-                for thread, messages in zip(latest, thread_messages, strict=True)
-            ],
+        previews = [
+            _message_preview(thread, messages, unread_ids)
+            for thread, messages in zip(latest, thread_messages, strict=True)
+        ]
+        self._fire_new_message_events(threads, unread_ids, previews)
+        return MessagesData(unread_count=len(unread_threads), messages=previews)
+
+    def _fire_new_message_events(
+        self,
+        threads: list[MessageThread],
+        unread_ids: set[str],
+        previews: list[MessagePreview],
+    ) -> None:
+        """Fire an event for each unread thread whose newest message is new."""
+        current: dict[str, str] = {}
+        for thread in threads:
+            marker = (
+                thread.latest_message.id
+                if thread.latest_message and thread.latest_message.id
+                else (thread.last_updated.isoformat() if thread.last_updated else "")
+            )
+            current[thread.thread_id] = marker
+
+        known, self._known_latest = self._known_latest, current
+        if known is None:
+            return
+
+        senders = {p.thread_id: p.sender for p in previews}
+        for thread in threads:
+            thread_id = thread.thread_id
+            unread = (
+                thread.is_read is False
+                if thread.is_read is not None
+                else thread_id in unread_ids
+            )
+            if not unread or known.get(thread_id) == current[thread_id]:
+                continue
+            latest = thread.latest_message
+            self.hass.bus.async_fire(
+                EVENT_MESSAGE,
+                {
+                    "thread_id": thread_id,
+                    "subject": thread.subject,
+                    "sender": senders.get(thread_id),
+                    "preview": (latest.text if latest else "")[:MAX_PREVIEW_CHARS],
+                    "sent_at": latest.sent_at.isoformat()
+                    if latest and latest.sent_at
+                    else None,
+                    "children": [c.display_name for c in thread.regarding_children],
+                    "web_url": thread.web_url,
+                },
+            )
+
+
+_PRESENT_STATES = frozenset(
+    {
+        PresenceState.PRESENT,
+        PresenceState.FIELDTRIP,
+        PresenceState.SLEEPING,
+        PresenceState.SPARE_TIME_ACTIVITY,
+        PresenceState.PHYSICAL_PLACEMENT,
+        PresenceState.CHECKED_OUT,
+    }
+)
+# Aula's answer to an institution without the comego module.
+_UNSUPPORTED_STATUS = frozenset({400, 403, 404})
+
+
+def school_year_start(today: date) -> date:
+    """Return 1 August of the school year ``today`` belongs to."""
+    year = today.year if today.month >= SCHOOL_YEAR_START_MONTH else today.year - 1
+    return date(year, SCHOOL_YEAR_START_MONTH, 1)
+
+
+def _quarter_start(day: date) -> date:
+    return date(day.year, 3 * ((day.month - 1) // 3) + 1, 1)
+
+
+def _quarter_key(day: date) -> str:
+    return f"{day.year}-Q{(day.month - 1) // 3 + 1}"
+
+
+def _month_ranges(start: date, end: date) -> list[tuple[date, date]]:
+    """Split ``start``..``end`` into calendar months; Aula is asked month by month."""
+    ranges = []
+    current = start
+    while current <= end:
+        nxt = (
+            date(current.year + 1, 1, 1)
+            if current.month == 12  # noqa: PLR2004
+            else date(current.year, current.month + 1, 1)
         )
+        ranges.append((current, min(nxt - timedelta(days=1), end)))
+        current = nxt
+    return ranges
+
+
+def _count(period: AbsencePeriod, state: PresenceState) -> None:
+    period.days += 1
+    if state in _PRESENT_STATES:
+        period.present += 1
+    elif state is PresenceState.SICK:
+        period.sick += 1
+    elif state is PresenceState.REPORTED_ABSENT:
+        period.reported_absent += 1
+    else:
+        period.not_present += 1
+
+
+def compute_absence(
+    registrations: list[PresenceRegistration],
+    child_ids: list[int],
+    start: date,
+    today: date,
+) -> dict[int, AbsenceChildData]:
+    """
+    Count each child's registered days by status.
+
+    Weekends are left out, and one registration counts per child and day.
+    Today counts only once it is settled: a sick or holiday registration, or
+    any presence; "not arrived yet" this morning is not absence.
+    """
+    by_child: dict[int, dict[date, PresenceState]] = {cid: {} for cid in child_ids}
+    for registration in registrations:
+        child_id = registration.institution_profile_id
+        if child_id not in by_child or registration.status is None:
+            continue
+        try:
+            day = date.fromisoformat((registration.date or "")[:10])
+        except ValueError:
+            continue
+        if day < start or day > today or day.weekday() >= 5:  # noqa: PLR2004
+            continue
+        if day == today and registration.status in (
+            PresenceState.NOT_PRESENT,
+            PresenceState.NOT_ARRIVED,
+        ):
+            continue
+        by_child[child_id].setdefault(day, registration.status)
+
+    current_quarter = _quarter_key(today)
+    result: dict[int, AbsenceChildData] = {}
+    for child_id, days in by_child.items():
+        year = AbsencePeriod(key="school_year", start=start, end=today)
+        quarters: dict[str, AbsencePeriod] = {}
+        quarter_day = max(_quarter_start(start), start)
+        while quarter_day <= today:
+            q_start = max(_quarter_start(quarter_day), start)
+            q_month = _quarter_start(quarter_day).month + 3
+            q_next = (
+                date(quarter_day.year + 1, 1, 1)
+                if q_month > 12  # noqa: PLR2004
+                else date(quarter_day.year, q_month, 1)
+            )
+            key = _quarter_key(quarter_day)
+            quarters[key] = AbsencePeriod(
+                key=key, start=q_start, end=min(q_next - timedelta(days=1), today)
+            )
+            quarter_day = q_next
+        absent_days: list[tuple[str, str]] = []
+        for day in sorted(days):
+            state = days[day]
+            _count(year, state)
+            _count(quarters[_quarter_key(day)], state)
+            if state not in _PRESENT_STATES:
+                absent_days.append((day.isoformat(), state.name.lower()))
+        result[child_id] = AbsenceChildData(
+            school_year=year,
+            quarter=quarters[current_quarter],
+            quarters=list(quarters.values()),
+            absent_days=absent_days,
+        )
+    return result
+
+
+class AulaAbsenceCoordinator(
+    _TransientFailureTolerance,
+    DataUpdateCoordinator[AbsenceData],
+):
+    """Count each child's absence this school year from comego registrations."""
+
+    config_entry: AulaConfigEntry
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        client: AulaApiClient,
+        profile: Profile,
+        token_manager: AulaTokenManager,
+    ) -> None:
+        """Initialize the absence coordinator."""
+        super().__init__(
+            hass,
+            logger=LOGGER,
+            name="Aula Absence",
+            update_interval=timedelta(seconds=ABSENCE_POLL_INTERVAL),
+        )
+        self.client = client
+        self.profile = profile
+        self.token_manager = token_manager
+        # Level reached per child and quarter; None until the first fetch.
+        self._levels: dict[tuple[int, str], int] | None = None
+
+    @property
+    def thresholds(self) -> tuple[float, float]:
+        """Return the warning and critical percentages from the options."""
+        options = self.config_entry.options if self.config_entry else {}
+        return (
+            float(options.get(CONF_ABSENCE_WARNING, DEFAULT_ABSENCE_WARNING)),
+            float(options.get(CONF_ABSENCE_CRITICAL, DEFAULT_ABSENCE_CRITICAL)),
+        )
+
+    def level(self, percent: float) -> str:
+        """Return ok, warning or critical for a percentage."""
+        warning, critical = self.thresholds
+        if percent >= critical:
+            return "critical"
+        if percent >= warning:
+            return "warning"
+        return "ok"
+
+    @_tolerate_transient_failures
+    async def _async_update_data(self) -> AbsenceData:
+        """Fetch this school year's registrations and count them."""
+        today = dt_util.now().date()
+        start = school_year_start(today)
+        child_ids = [child.id for child in self.profile.children]
+        registrations: list[PresenceRegistration] = []
+        async with _aula_api_errors(self.token_manager, self.client):
+            try:
+                for month_start, month_end in _month_ranges(start, today):
+                    registrations.extend(
+                        await self.client.get_presence_registrations(
+                            child_ids, month_start, month_end
+                        )
+                    )
+            except HttpRequestError as err:
+                if (
+                    isinstance(err, AulaRejectedError)
+                    and err.code == AULA_AUTHORIZATION_DENIED
+                ) or err.status_code not in _UNSUPPORTED_STATUS:
+                    raise
+                LOGGER.debug("No comego registrations to count absence from: %s", err)
+                return AbsenceData(supported=False)
+
+        data = AbsenceData(
+            children=compute_absence(registrations, child_ids, start, today)
+        )
+        self._fire_threshold_events(data)
+        return data
+
+    def _fire_threshold_events(self, data: AbsenceData) -> None:
+        """Fire once each time a child's quarter crosses a threshold upwards."""
+        order = {"ok": 0, "warning": 1, "critical": 2}
+        levels = {
+            (child_id, child.quarter.key): order[self.level(child.quarter.percent)]
+            for child_id, child in data.children.items()
+        }
+        known, self._levels = self._levels, levels
+        if known is None:
+            return
+        names = {child.id: child.name for child in self.profile.children}
+        for (child_id, quarter), level in levels.items():
+            if level <= known.get((child_id, quarter), 0):
+                continue
+            child = data.children[child_id]
+            self.hass.bus.async_fire(
+                EVENT_ABSENCE,
+                {
+                    "child_id": child_id,
+                    "child_name": names.get(child_id),
+                    "quarter": quarter,
+                    "level": self.level(child.quarter.percent),
+                    "percent": child.quarter.percent,
+                    "absent_days": child.quarter.absent,
+                    "registered_days": child.quarter.days,
+                },
+            )
 
 
 class _AulaWidgetCoordinator[T](_TransientFailureTolerance, DataUpdateCoordinator[T]):

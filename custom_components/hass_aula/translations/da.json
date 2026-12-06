@@ -134,6 +134,12 @@
       },
       "huskelisten_reminders": {
         "name": "Påmindelser"
+      },
+      "absence_quarter": {
+        "name": "Fravær i kvartalet"
+      },
+      "absence_school_year": {
+        "name": "Fravær i skoleåret"
       }
     },
     "calendar": {
@@ -330,6 +336,21 @@
         "weekly": "Hver uge",
         "every_2_weeks": "Hver anden uge"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Fraværsgrænser",
+        "description": "Fravær tælles ud fra komme/gå-registreringer pr. kvartal. Folkeskolens regler om ulovligt fravær advarer ved 10 % og kan stoppe børne- og ungeydelsen ved 15 %. Aula viser ikke, om fraværet var lovligt, så grænserne gælder alt fravær.",
+        "data": {
+          "absence_warning_percent": "Advarsel ved (%)",
+          "absence_critical_percent": "Kritisk ved (%)"
+        }
+      }
+    },
+    "error": {
+      "absence_thresholds_order": "Advarselsgrænsen skal være lavere end den kritiske."
     }
   }
 }

@@ -134,6 +134,12 @@
       },
       "huskelisten_reminders": {
         "name": "Reminders"
+      },
+      "absence_quarter": {
+        "name": "Absence this quarter"
+      },
+      "absence_school_year": {
+        "name": "Absence this school year"
       }
     },
     "calendar": {
@@ -330,6 +336,21 @@
         "weekly": "Every week",
         "every_2_weeks": "Every two weeks"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Absence thresholds",
+        "description": "Absence is counted from check-in/out registrations per quarter. The folkeskole rules on unlawful absence warn at 10 % and can stop the child benefit at 15 %. Aula does not say whether an absence was lawful, so these thresholds apply to all absence.",
+        "data": {
+          "absence_warning_percent": "Warning at (%)",
+          "absence_critical_percent": "Critical at (%)"
+        }
+      }
+    },
+    "error": {
+      "absence_thresholds_order": "The warning threshold must be below the critical one."
     }
   }
 }

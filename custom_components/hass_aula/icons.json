@@ -30,6 +30,12 @@
       },
       "huskelisten_reminders": {
         "default": "mdi:bell-ring-outline"
+      },
+      "absence_quarter": {
+        "default": "mdi:calendar-alert"
+      },
+      "absence_school_year": {
+        "default": "mdi:calendar-range"
       }
     },
     "calendar": {

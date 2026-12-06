@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from datetime import date
 
     from aula import AulaApiClient, Profile
     from aula.models import Appointment, EasyIQHomework, LibraryLoan
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
     from .coordinator import (
+        AulaAbsenceCoordinator,
         AulaCalendarCoordinator,
         AulaEasyIQCoordinator,
         AulaHuskelistenCoordinator,
@@ -99,6 +101,49 @@ class MessagesData:
 
 
 @dataclass
+class AbsencePeriod:
+    """Counted presence registrations over one period."""
+
+    key: str
+    start: date
+    end: date
+    days: int = 0
+    present: int = 0
+    sick: int = 0
+    reported_absent: int = 0
+    not_present: int = 0
+
+    @property
+    def absent(self) -> int:
+        """Days the child was registered absent, for any reason."""
+        return self.sick + self.reported_absent + self.not_present
+
+    @property
+    def percent(self) -> float:
+        """Absent days as a share of registered days, in percent."""
+        return round(self.absent / self.days * 100, 1) if self.days else 0.0
+
+
+@dataclass
+class AbsenceChildData:
+    """A child's absence this school year."""
+
+    school_year: AbsencePeriod
+    quarter: AbsencePeriod
+    quarters: list[AbsencePeriod] = field(default_factory=list)
+    #: (ISO date, status) for every day counted as absent, oldest first.
+    absent_days: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class AbsenceData:
+    """Absence per child; ``supported`` is False without comego registrations."""
+
+    supported: bool = True
+    children: dict[int, AbsenceChildData] = field(default_factory=dict)
+
+
+@dataclass
 class AulaRuntimeData:
     """Runtime data for the Aula integration."""
 
@@ -109,6 +154,7 @@ class AulaRuntimeData:
     calendar_coordinator: AulaCalendarCoordinator
     notifications_coordinator: AulaNotificationsCoordinator
     messages_coordinator: AulaMessagesCoordinator
+    absence_coordinator: AulaAbsenceCoordinator | None = None
     library_coordinator: AulaLibraryCoordinator | None = None
     mu_tasks_coordinator: AulaMUTasksCoordinator | None = None
     mu_ugeplan_coordinator: AulaMUUgeplanCoordinator | None = None
@@ -124,6 +170,7 @@ class AulaRuntimeData:
             self.calendar_coordinator,
             self.notifications_coordinator,
             self.messages_coordinator,
+            self.absence_coordinator,
             self.library_coordinator,
             self.mu_tasks_coordinator,
             self.mu_ugeplan_coordinator,

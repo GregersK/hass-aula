@@ -1,6 +1,10 @@
 {
   "domain": "hass_aula",
   "name": "Aula for Home Assistant",
+  "after_dependencies": [
+    "frontend",
+    "panel_custom"
+  ],
   "categories": [
     "productivity_information.calendars_todos",
     "messaging_notifications"

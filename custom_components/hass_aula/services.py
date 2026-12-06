@@ -8,7 +8,7 @@ import mimetypes
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 import httpx
 
@@ -18,9 +18,7 @@ except ImportError:  # Home Assistant before 2026.9
     import voluptuous as vol  # type: ignore[no-redef]
 from aula import (
     ActivityType,
-    AulaAuthenticationError,
     DownloadTooLargeError,
-    HttpRequestError,
 )
 from aula.api_client import ThreadScanLimitError
 from homeassistant.components.media_source import generate_media_source_id
@@ -73,9 +71,9 @@ from .const import (
     SERVICE_MARK_THREAD_READ,
     SERVICE_UPDATE_PRESENCE,
 )
+from .helpers import async_call_aula
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
     from datetime import date, datetime, time
 
     from aula import Attachment, AulaApiClient
@@ -346,35 +344,6 @@ def _build_update(call: ServiceCall) -> _PresenceUpdate:
     )
 
 
-async def _async_call_aula[T](
-    entry: AulaConfigEntry,
-    operation: Callable[[AulaApiClient], Coroutine[Any, Any, T]],
-) -> T:
-    """Run an Aula API operation, refreshing the session once on auth failure."""
-    runtime = entry.runtime_data
-    client = runtime.client
-    try:
-        try:
-            return await operation(client)
-        except AulaAuthenticationError:
-            LOGGER.debug("Aula rejected the action, refreshing session and retrying")
-            client = await runtime.token_manager.async_refresh_and_rebuild_client(
-                client
-            )
-            return await operation(client)
-    except AulaAuthenticationError as err:
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="auth_failed",
-        ) from err
-    except HttpRequestError as err:
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="action_failed",
-            translation_placeholders={"error": str(err)},
-        ) from err
-
-
 async def _async_template_ids(
     client: AulaApiClient,
     child_ids: list[int],
@@ -454,7 +423,7 @@ async def _async_apply(
         if failure is not None:
             raise failure
 
-    await _async_call_aula(entry, operation)
+    await async_call_aula(entry, operation)
     await entry.runtime_data.presence_coordinator.async_request_refresh()
 
 
@@ -504,7 +473,7 @@ async def _async_get_thread_messages(call: ServiceCall) -> ServiceResponse:
     # The subject is deliberately not resolved here: it would cost a second
     # request per call, and the latest-messages sensor already pairs each
     # thread_id with its subject.
-    messages = await _async_call_aula(
+    messages = await async_call_aula(
         entry,
         lambda client: client.get_messages_for_thread(thread_id, limit=limit),
     )
@@ -534,7 +503,7 @@ async def _async_mark_thread_read(call: ServiceCall) -> ServiceResponse:
     thread_id: str = call.data[ATTR_THREAD_ID]
 
     try:
-        marked = await _async_call_aula(
+        marked = await async_call_aula(
             entry, lambda client: client.mark_thread_read(thread_id)
         )
     except ValueError as err:
@@ -648,7 +617,7 @@ async def _async_download_attachment(call: ServiceCall) -> ServiceResponse:
             ) from None
         return attachment, content
 
-    attachment, content = await _async_call_aula(entry, operation)
+    attachment, content = await async_call_aula(entry, operation)
     file_name = _attachment_file_name(attachment)
     path = folder / file_name
     try:

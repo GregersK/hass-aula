@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from logging import Logger, getLogger
 
 from aula import ActivityType
@@ -171,3 +172,33 @@ PLATFORMS: list[Platform] = [
     Platform.CALENDAR,
     Platform.SENSOR,
 ]
+
+# Panel and media proxy
+PANEL_URL_PATH = "aula"
+PANEL_COMPONENT = "aula-panel"
+PANEL_TITLE = "Aula"
+PANEL_ICON = "mdi:school"
+FRONTEND_STATIC_PATH = f"/{DOMAIN}_static"
+# Pictures and attachments are proxied in memory, so keep a sane ceiling.
+MAX_MEDIA_BYTES = 100 * 1024 * 1024
+MEDIA_CACHE_BYTES = 64 * 1024 * 1024
+MEDIA_CACHE_ITEM_BYTES = 2 * 1024 * 1024
+MEDIA_REGISTRY_SIZE = 20000
+MEDIA_URL_EXPIRY = timedelta(hours=12)
+# Posts are read on demand by the panel; a short cache spares Aula repeat reads.
+POSTS_CACHE_SECONDS = 600
+MAX_PANEL_THREAD_MESSAGES = 50
+MAX_CALENDAR_RANGE_DAYS = 62
+
+EVENT_MESSAGE = "hass_aula_message"
+
+# Absence (fravær). Thresholds follow the folkeskole rules on unlawful absence
+# per quarter: 10 % brings a warning, 15 % can stop the child benefit.
+ABSENCE_POLL_INTERVAL = 6 * 60 * 60
+CONF_ABSENCE_WARNING = "absence_warning_percent"
+CONF_ABSENCE_CRITICAL = "absence_critical_percent"
+DEFAULT_ABSENCE_WARNING = 10
+DEFAULT_ABSENCE_CRITICAL = 15
+# School years run from 1 August.
+SCHOOL_YEAR_START_MONTH = 8
+EVENT_ABSENCE = "hass_aula_absence_threshold"
